@@ -201,7 +201,7 @@
   <header>
     <div class="brand">
       <span>Schmid-HOME</span>
-      <span class="version">web v2.7</span>
+      <span class="version">web v2.8</span>
     </div>
     <div class="header-actions">
       <button id="adminBtn" class="icon-btn" title="Admin-Modus">🔒</button>
@@ -306,6 +306,8 @@
 
     const PREF_USER_ID = "schmid_home_user_id";
     const PREF_COLORS = "schmid_home_colors";
+    const PREF_TOKEN = "schmid_home_access_token";
+    const PREF_TOKEN_EXP = "schmid_home_token_expires_at";
 
     let accessToken = null;
     let fileId = null;
@@ -358,6 +360,34 @@
       renderAll();
     };
 
+    function saveToken(token, expiresInSeconds) {
+      accessToken = token;
+      // 60 Sekunden Puffer abziehen, damit kein fast abgelaufenes Token genutzt wird
+      const ttl = Math.max(0, (Number(expiresInSeconds) || 3600) - 60);
+      const expiresAt = Date.now() + ttl * 1000;
+      localStorage.setItem(PREF_TOKEN, token);
+      localStorage.setItem(PREF_TOKEN_EXP, String(expiresAt));
+    }
+
+    function clearToken() {
+      accessToken = null;
+      fileId = null;
+      localStorage.removeItem(PREF_TOKEN);
+      localStorage.removeItem(PREF_TOKEN_EXP);
+      updateAuthButtons();
+    }
+
+    function loadCachedToken() {
+      const token = localStorage.getItem(PREF_TOKEN);
+      const exp = Number(localStorage.getItem(PREF_TOKEN_EXP) || "0");
+      if (token && exp > Date.now()) {
+        accessToken = token;
+        return true;
+      }
+      clearToken();
+      return false;
+    }
+
     function updateAuthButtons() {
       const loggedIn = Boolean(accessToken);
       document.getElementById("loginBtn").style.display = loggedIn ? "none" : "inline-block";
@@ -366,37 +396,21 @@
       document.getElementById("driveStatus").textContent = loggedIn ? "Google Drive verbunden" : "Nicht angemeldet";
     }
 
-    function requestGoogleAccountPicker() {
-      if (!tokenClient) initAuth();
-      tokenClient?.requestAccessToken({ prompt: "select_account" });
-    }
-
-    function switchGoogleAccount() {
-      const prevToken = accessToken;
-      accessToken = null;
-      fileId = null;
-      updateAuthButtons();
-      toast("Konto wird gewechselt …");
-
-      const openPicker = () => requestGoogleAccountPicker();
-      if (prevToken && window.google?.accounts?.oauth2?.revoke) {
-        google.accounts.oauth2.revoke(prevToken, openPicker);
-      } else {
-        openPicker();
-      }
-    }
-
-    function initAuth() {
-      if (!window.google?.accounts?.oauth2 || tokenClient) return;
-      tokenClient = google.accounts.oauth2.initTokenClient({
+    function createTokenClient() {
+      if (!window.google?.accounts?.oauth2) return null;
+      return google.accounts.oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
         scope: DRIVE_SCOPE,
+        error_callback: (err) => {
+          console.error("GIS error:", err);
+          toast("Google-Login abgebrochen oder blockiert");
+        },
         callback: async (resp) => {
           if (resp.error) {
             toast("Login fehlgeschlagen");
             return;
           }
-          accessToken = resp.access_token;
+          saveToken(resp.access_token, resp.expires_in);
           updateAuthButtons();
           try {
             await ensureFileAndLoad();
@@ -408,6 +422,24 @@
       });
     }
 
+    function requestGoogleAccountPicker(promptMode = "select_account consent") {
+      tokenClient = createTokenClient();
+      tokenClient?.requestAccessToken({ prompt: promptMode });
+    }
+
+    function switchGoogleAccount() {
+      const prevToken = accessToken;
+      clearToken();
+      toast("Konto wird gewechselt …");
+
+      const openPicker = () => requestGoogleAccountPicker("select_account consent");
+      if (prevToken && window.google?.accounts?.oauth2?.revoke) {
+        google.accounts.oauth2.revoke(prevToken, openPicker);
+      } else {
+        openPicker();
+      }
+    }
+
     async function driveFetch(url, options = {}) {
       const res = await fetch(url, {
         ...options,
@@ -416,6 +448,11 @@
           ...(options.headers || {})
         }
       });
+      if (res.status === 401) {
+        clearToken();
+        toast("Sitzung abgelaufen – bitte neu anmelden");
+        throw new Error("Drive HTTP 401");
+      }
       if (!res.ok) throw new Error(`Drive HTTP ${res.status}`);
       return res;
     }
@@ -542,7 +579,7 @@
         const btn = document.createElement("button");
         btn.className = "btn btn-primary";
         btn.textContent = "Mit Google anmelden";
-        btn.onclick = () => { dlg.close(); requestGoogleAccountPicker(); };
+        btn.onclick = () => { dlg.close(); requestGoogleAccountPicker("select_account consent"); };
         actions.appendChild(btn);
         dlg.showModal();
         return;
@@ -681,7 +718,7 @@
       return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
-    document.getElementById("loginBtn").onclick = requestGoogleAccountPicker;
+    document.getElementById("loginBtn").onclick = () => requestGoogleAccountPicker("select_account consent");
     document.getElementById("switchAccountBtn").onclick = switchGoogleAccount;
     document.getElementById("syncBtn").onclick = async () => { await loadModel(); toast("Erfolgreich synchronisiert"); };
     document.getElementById("closeDetailBtn").onclick = () => document.getElementById("detailDialog").close();
@@ -776,10 +813,19 @@
       }
     };
 
-    window.addEventListener("load", () => {
-      initAuth();
+    window.addEventListener("load", async () => {
+      tokenClient = createTokenClient();
+      const hasValidToken = loadCachedToken();
       updateAuthButtons();
       renderAll();
+
+      if (hasValidToken) {
+        try {
+          await ensureFileAndLoad();
+        } catch (err) {
+          console.error(err);
+        }
+      }
     });
   </script>
 </body>
