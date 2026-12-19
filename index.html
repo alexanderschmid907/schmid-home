@@ -44,7 +44,7 @@
     }
     .brand { display: flex; align-items: baseline; gap: 8px; font-weight: 700; font-size: 1.15rem; }
     .version { font-size: 0.75rem; color: var(--muted); font-weight: 500; }
-    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pill {
       background: var(--primary-container);
       color: var(--on-primary-container);
@@ -201,7 +201,7 @@
   <header>
     <div class="brand">
       <span>Schmid-HOME</span>
-      <span class="version">web v2.6</span>
+      <span class="version">web v2.7</span>
     </div>
     <div class="header-actions">
       <button id="adminBtn" class="icon-btn" title="Admin-Modus">🔒</button>
@@ -218,6 +218,7 @@
         </div>
         <div class="header-actions">
           <button id="loginBtn" class="btn btn-primary">Mit Google anmelden</button>
+          <button id="switchAccountBtn" class="btn btn-outline" style="display:none;">Konto wechseln</button>
           <button id="syncBtn" class="btn btn-tonal" style="display:none;">Synchronisieren</button>
         </div>
       </div>
@@ -357,8 +358,36 @@
       renderAll();
     };
 
+    function updateAuthButtons() {
+      const loggedIn = Boolean(accessToken);
+      document.getElementById("loginBtn").style.display = loggedIn ? "none" : "inline-block";
+      document.getElementById("switchAccountBtn").style.display = loggedIn ? "inline-block" : "none";
+      document.getElementById("syncBtn").style.display = loggedIn ? "inline-block" : "none";
+      document.getElementById("driveStatus").textContent = loggedIn ? "Google Drive verbunden" : "Nicht angemeldet";
+    }
+
+    function requestGoogleAccountPicker() {
+      if (!tokenClient) initAuth();
+      tokenClient?.requestAccessToken({ prompt: "select_account" });
+    }
+
+    function switchGoogleAccount() {
+      const prevToken = accessToken;
+      accessToken = null;
+      fileId = null;
+      updateAuthButtons();
+      toast("Konto wird gewechselt …");
+
+      const openPicker = () => requestGoogleAccountPicker();
+      if (prevToken && window.google?.accounts?.oauth2?.revoke) {
+        google.accounts.oauth2.revoke(prevToken, openPicker);
+      } else {
+        openPicker();
+      }
+    }
+
     function initAuth() {
-      if (!window.google?.accounts?.oauth2) return;
+      if (!window.google?.accounts?.oauth2 || tokenClient) return;
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
         scope: DRIVE_SCOPE,
@@ -368,9 +397,13 @@
             return;
           }
           accessToken = resp.access_token;
-          document.getElementById("driveStatus").textContent = "Google Drive verbunden";
-          document.getElementById("syncBtn").style.display = "inline-block";
-          await ensureFileAndLoad();
+          updateAuthButtons();
+          try {
+            await ensureFileAndLoad();
+          } catch (err) {
+            console.error(err);
+            toast("Drive-Zugriff fehlgeschlagen");
+          }
         }
       });
     }
@@ -509,7 +542,7 @@
         const btn = document.createElement("button");
         btn.className = "btn btn-primary";
         btn.textContent = "Mit Google anmelden";
-        btn.onclick = () => { dlg.close(); tokenClient?.requestAccessToken(); };
+        btn.onclick = () => { dlg.close(); requestGoogleAccountPicker(); };
         actions.appendChild(btn);
         dlg.showModal();
         return;
@@ -648,7 +681,8 @@
       return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
-    document.getElementById("loginBtn").onclick = () => tokenClient?.requestAccessToken();
+    document.getElementById("loginBtn").onclick = requestGoogleAccountPicker;
+    document.getElementById("switchAccountBtn").onclick = switchGoogleAccount;
     document.getElementById("syncBtn").onclick = async () => { await loadModel(); toast("Erfolgreich synchronisiert"); };
     document.getElementById("closeDetailBtn").onclick = () => document.getElementById("detailDialog").close();
     document.getElementById("editTitleBtn").onclick = () => { document.getElementById("editTitleBox").style.display = "block"; };
@@ -744,6 +778,7 @@
 
     window.addEventListener("load", () => {
       initAuth();
+      updateAuthButtons();
       renderAll();
     });
   </script>
